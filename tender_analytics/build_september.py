@@ -22,7 +22,7 @@ MONTHS = ["Январь", "Февраль", "Март", "Апрель", "Май"
 OUT_FILE = u.OUT_DIR / "Тендеры_страхование_2026_до_и_с_сентября.xlsx"
 LIST_SHEET = "Все тендеры 2026"
 COLUMNS = [("№", 5), ("Дата", 12), ("Месяц", 11), ("Период", 13), ("Победитель", 34),
-           ("Наша компания", 15), ("Заказчик", 32), ("Что страховали", 55), ("Сумма", 17),
+           ("ИНН победителя", 13), ("Наша компания", 15), ("Заказчик", 32), ("Что страховали", 55), ("Сумма", 17),
            ("Валюта", 8), ("Состоялся", 11), ("Ссылка", 10)]
 COL = {name: get_column_letter(i + 1) for i, (name, _) in enumerate(COLUMNS)}
 GREY = Font(name=FONT, italic=True, size=10, color="595959")
@@ -54,13 +54,13 @@ def write_list(ws, rows, only_ours=False):
             continue
         r += 1
         values = [r - 1, dt.date(), MONTHS[dt.month - 1], BEFORE if dt < SPLIT else AFTER,
-                  clean_name(d["победитель"]), ours, d["заказчик"], d["предмет"], d["цена сделки"],
+                  clean_name(d["победитель"]), str(d["ИНН победителя"]), ours, d["заказчик"], d["предмет"], d["цена сделки"],
                   d["валюта"], "нет (отказ)" if d["сорвана"] else "да", "открыть"]
         fill = OUR_FILL if ours != NOT_OURS else (REJECT_FILL if d["сорвана"] else None)
-        fmts = [None, "DD.MM.YYYY", None, None, None, None, None, None, MONEY, None, None, None]
+        fmts = [None, "DD.MM.YYYY", None, None, None, None, None, None, None, MONEY, None, None, None]
         for c, (v, f) in enumerate(zip(values, fmts), start=1):
             cell = ws.cell(row=r, column=c, value=v)
-            body_cell(cell, f, wrap=c in (5, 7, 8))
+            body_cell(cell, f, wrap=c in (5, 8, 9))
             if fill:
                 cell.fill = fill
         link = ws.cell(row=r, column=len(COLUMNS))
@@ -153,12 +153,74 @@ def write_summary(ws, last, rows):
         ws.cell(row=i, column=1, value=text).font = GREY
 
 
+def write_rating(ws, last, rows):
+    """Все страховщики по местам до сентября и их победы с сентября."""
+    ws.title = "Рейтинг"
+    widths = [8, 40, 14, 14, 12, 20, 14, 20]
+    headers = ["Место до сент.", "Страховщик", "Наша компания",
+               "{}: побед".format(BEFORE), "Доля побед", "{}: сумма, сум".format(BEFORE),
+               "{}: побед".format(AFTER), "{}: сумма, сум".format(AFTER)]
+    for c, (h, w) in enumerate(zip(headers, widths), start=1):
+        ws.cell(row=3, column=c, value=h)
+        ws.column_dimensions[get_column_letter(c)].width = w
+    ws["A1"] = "Кто сколько тендеров по страхованию выиграл в 2026"
+    ws["A1"].font = Font(name=FONT, bold=True, size=14)
+    style_header(ws, 3, len(headers))
+    ws.row_dimensions[3].height = 32
+
+    held = [(dt, d, o) for dt, d, o in rows if not d["сорвана"]]
+    names, before_wins, before_sum = {}, {}, {}
+    for dt, d, ours in held:
+        inn = str(d["ИНН победителя"])
+        names.setdefault(inn, (clean_name(d["победитель"]), ours))
+        if dt < SPLIT:
+            before_wins[inn] = before_wins.get(inn, 0) + 1
+            before_sum[inn] = before_sum.get(inn, 0) + (d["цена сделки"] if d["валюта"] in u.UZS_NAMES else 0)
+    order = sorted(names, key=lambda k: (-before_wins.get(k, 0), -before_sum.get(k, 0)))
+
+    held_crit = ',{},"да"'.format(rng("Состоялся", last))
+    first, r = 4, 3
+    for place, inn in enumerate(order, start=1):
+        r += 1
+        name, ours = names[inn]
+        cells = [place if before_wins.get(inn) else "—", name, ours if ours != NOT_OURS else ""]
+        for period in (BEFORE, AFTER):
+            crit = '{},"{}",{},"{}"{}'.format(rng("ИНН победителя", last), inn, rng("Период", last), period, held_crit)
+            wins = "=COUNTIFS({})".format(crit)
+            total = '=SUMIFS({},{},{},"Сум")'.format(rng("Сумма", last), crit, rng("Валюта", last))
+            cells += [wins, "=IF($D${0}>0,D{1}/$D${0},0)".format("{last_row}", r), total] if period == BEFORE \
+                else [wins, total]
+        write_row(ws, r, cells, ["0", None, None, "0", "0%", MONEY, "0", MONEY],
+                  OUR_FILL if ours != NOT_OURS else None, bold=ours != NOT_OURS)
+    total_row = r + 1
+    for row in range(first, total_row):
+        cell = ws.cell(row=row, column=5)
+        cell.value = cell.value.replace("{last_row}", str(total_row))
+    write_row(ws, total_row, ["", "Всего", ""] + ["=SUM({0}{1}:{0}{2})".format(c, first, r) for c in "DEFGH"],
+              [None, None, None, "0", "0%", MONEY, "0", MONEY], TOTAL_FILL, bold=True)
+    ours_crit = '{},"<>{}"'.format(rng("Наша компания", last), NOT_OURS)
+    our_cells = []
+    for period in (BEFORE, AFTER):
+        crit = '{},{},"{}"{}'.format(ours_crit, rng("Период", last), period, held_crit)
+        our_cells += ["=COUNTIFS({})".format(crit),
+                      '=SUMIFS({},{},{},"Сум")'.format(rng("Сумма", last), crit, rng("Валюта", last))]
+    write_row(ws, total_row + 1, ["", "Наши три компании вместе", "",
+                                  our_cells[0], "=IF($D${0}>0,D{1}/$D${0},0)".format(total_row, total_row + 1),
+                                  our_cells[1], our_cells[2], our_cells[3]],
+              [None, None, None, "0", "0%", MONEY, "0", MONEY], OUR_FILL, bold=True)
+    ws.cell(row=total_row + 3, column=2, value=(
+        "Только состоявшиеся тендеры; суммы в сумах. Места — по числу побед до сентября. "
+        "Apex Life — отдельная компания, в «наши» не входит.")).font = GREY
+    ws.freeze_panes = "C4"
+
+
 def main():
     rows = load()
     wb = Workbook()
     summary = wb.active
     last = write_list(wb.create_sheet(LIST_SHEET), rows)
-    write_list(wb.create_sheet("Наши победы", 1), rows, only_ours=True)
+    write_rating(wb.create_sheet("Рейтинг", 1), last, rows)
+    write_list(wb.create_sheet("Наши победы", 2), rows, only_ours=True)
     write_summary(summary, last, rows)
     wb.save(OUT_FILE)
     print("Тендеров за год: {}. Файл: {}".format(len(rows), OUT_FILE))
