@@ -25,11 +25,12 @@ BORDER = Border(left=THIN, right=THIN, top=THIN, bottom=THIN)
 MONEY = "#,##0;-#,##0;-"
 PCT = "0.0%;-0.0%;-"
 
+DEALS_SHEET = "Все тендеры"
 DEAL_COLUMNS = [
-    ("№", 5), ("Дата сделки", 12), ("Месяц", 14), ("№ лота", 17), ("Предмет закупки", 60),
-    ("Вид страхования", 26), ("Заказчик", 36), ("ИНН заказчика", 13), ("Тип заказчика", 20),
-    ("Победитель (страховщик)", 36), ("ИНН победителя", 13), ("Участников", 11), ("Валюта", 9),
-    ("Стартовая цена", 17), ("Цена сделки", 17), ("Снижение цены", 11), ("Экономия", 17),
+    ("№", 5), ("Дата сделки", 12), ("Предмет закупки", 55), ("Победитель (страховщик)", 32),
+    ("ИНН победителя", 13), ("Цена сделки", 17), ("Стартовая цена", 17), ("Снижение цены", 11),
+    ("Экономия", 17), ("Участников", 11), ("Заказчик", 32), ("ИНН заказчика", 13),
+    ("Вид страхования", 24), ("Месяц", 14), ("№ лота", 17), ("Тип заказчика", 20), ("Валюта", 9),
     ("Статус сделки", 30), ("Сорвана", 9), ("Ссылка на лот", 12),
 ]
 COL = {name: get_column_letter(i + 1) for i, (name, _) in enumerate(DEAL_COLUMNS)}
@@ -68,7 +69,7 @@ def load_lots():
 
 
 def write_deals_sheet(ws, deals):
-    ws.title = "Сделки"
+    ws.title = DEALS_SHEET
     for i, (name, width) in enumerate(DEAL_COLUMNS, start=1):
         ws.cell(row=1, column=i, value=name)
         ws.column_dimensions[get_column_letter(i)].width = width
@@ -78,32 +79,40 @@ def write_deals_sheet(ws, deals):
     for idx, (dt, d) in enumerate(deals, start=1):
         r = idx + 1
         n, o = COL["Стартовая цена"], COL["Цена сделки"]
-        values = [
-            idx, dt.date(), "{} {}".format(MONTHS_RU[dt.month], dt.year), str(d["лот"]), d["предмет"],
-            d["вид страхования"], d["заказчик"], str(d["ИНН заказчика"]), d["тип заказчика"],
-            d["победитель"], str(d["ИНН победителя"]), d["участников"], d["валюта"],
-            d["стартовая цена"], d["цена сделки"],
-            '=IF({n}{r}>0,({n}{r}-{o}{r})/{n}{r},"")'.format(n=n, o=o, r=r),
-            "={n}{r}-{o}{r}".format(n=n, o=o, r=r),
-            d["статус"], "да" if d["сорвана"] else "нет", "открыть" if d["ссылка"] else "",
-        ]
-        formats = {2: "DD.MM.YYYY", 12: "0", 14: MONEY, 15: MONEY, 16: PCT, 17: MONEY}
-        for c, v in enumerate(values, start=1):
-            cell = ws.cell(row=r, column=c, value=v)
-            body_cell(cell, formats.get(c), wrap=c in (5, 7, 10, 18))
+        values = {
+            "№": idx, "Дата сделки": dt.date(), "Предмет закупки": d["предмет"],
+            "Победитель (страховщик)": d["победитель"], "ИНН победителя": str(d["ИНН победителя"]),
+            "Цена сделки": d["цена сделки"], "Стартовая цена": d["стартовая цена"],
+            "Снижение цены": '=IF({n}{r}>0,({n}{r}-{o}{r})/{n}{r},"")'.format(n=n, o=o, r=r),
+            "Экономия": "={n}{r}-{o}{r}".format(n=n, o=o, r=r),
+            "Участников": d["участников"], "Заказчик": d["заказчик"],
+            "ИНН заказчика": str(d["ИНН заказчика"]), "Вид страхования": d["вид страхования"],
+            "Месяц": "{} {}".format(MONTHS_RU[dt.month], dt.year), "№ лота": str(d["лот"]),
+            "Тип заказчика": d["тип заказчика"], "Валюта": d["валюта"], "Статус сделки": d["статус"],
+            "Сорвана": "да" if d["сорвана"] else "нет",
+            "Ссылка на лот": "открыть" if d["ссылка"] else "",
+        }
+        formats = {"Дата сделки": "DD.MM.YYYY", "Участников": "0", "Стартовая цена": MONEY,
+                   "Цена сделки": MONEY, "Снижение цены": PCT, "Экономия": MONEY}
+        wrap = ("Предмет закупки", "Победитель (страховщик)", "Заказчик", "Статус сделки")
+        for c, (name, _) in enumerate(DEAL_COLUMNS, start=1):
+            cell = ws.cell(row=r, column=c, value=values[name])
+            body_cell(cell, formats.get(name), wrap=name in wrap)
             if d["сорвана"]:
                 cell.fill = REJECT_FILL
+            if name == "Победитель (страховщик)":
+                cell.font = Font(name=FONT, size=10, bold=True)
         if d["ссылка"]:
-            link = ws.cell(row=r, column=len(values))
+            link = ws.cell(row=r, column=len(DEAL_COLUMNS))
             link.hyperlink = d["ссылка"]
             link.font = Font(name=FONT, size=10, color="0563C1", underline="single")
-    ws.freeze_panes = "C2"
+    ws.freeze_panes = "D2"
     ws.auto_filter.ref = "A1:{}{}".format(get_column_letter(len(DEAL_COLUMNS)), len(deals) + 1)
     return len(deals) + 1
 
 
 def rng(col, last):
-    return "Сделки!${0}$2:${0}${1}".format(COL[col], last)
+    return "'{0}'!${1}$2:${1}${2}".format(DEALS_SHEET, COL[col], last)
 
 
 def write_group_table(ws, start_row, title, key_col, keys, last, total_cell):
@@ -232,6 +241,7 @@ def write_notes_sheet(ws):
         "Сорванные сделки (отказ заказчика или поставщика) выделены цветом и не входят в денежные итоги.",
         "Сделки в иностранной валюте показаны в списке, но не суммируются с суммами в сумах.",
         "«Вид страхования» определён по ключевым словам в названии — возможны отдельные неточности.",
+        "Лист «Все тендеры» — все сделки с победителями; «Итоги» — сводные таблицы.",
         "Лист «Открытые лоты» — тендеры, по которым приём заявок ещё идёт на дату выгрузки.",
     ]
     for i, text in enumerate(notes, start=1):
@@ -243,10 +253,8 @@ def main():
     deals = load_deals()
     lots = load_lots()
     wb = Workbook()
-    summary_ws = wb.active
-    summary_ws.title = "Итоги"
-    last = write_deals_sheet(wb.create_sheet("Сделки"), deals)
-    write_summary_sheet(summary_ws, deals, last)
+    last = write_deals_sheet(wb.active, deals)
+    write_summary_sheet(wb.create_sheet("Итоги"), deals, last)
     write_lots_sheet(wb.create_sheet("Открытые лоты"), lots)
     write_notes_sheet(wb.create_sheet("Пояснения"))
     wb.save(OUT_FILE)
