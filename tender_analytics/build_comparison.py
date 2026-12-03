@@ -23,9 +23,11 @@ from build_excel import FONT, MONEY, PCT, REJECT_FILL, body_cell, style_header
 OUR_COMPANIES = [
     ("Apex Insurance", "305684696", None),
     ("Kafolat", "202288236", None),
-    ("Asia Insurance", None, re.compile(r"(?<![a-z])asia[\s-]*insurance", re.IGNORECASE)),
+    ("Asia Insurance", "205613819", re.compile(r"(?<![a-z])asia[\s-]*insurance", re.IGNORECASE)),
 ]
 NOT_OURS = "—"
+# Разовые сделки больше этой суммы искажают сравнение долей (Uzbekistan Airways — 269 млрд).
+MEGA_DEAL_UZS = 100_000_000_000
 BEFORE_START = datetime(2026, 1, 1)
 SPLIT = datetime(2026, 8, 1)
 BEFORE, AFTER = "До августа", "С августа"
@@ -39,7 +41,8 @@ COLUMNS = [
     ("№", 5), ("Дата сделки", 12), ("Период", 13), ("Страховщик-победитель", 34),
     ("ИНН страховщика", 13), ("Наша компания", 15), ("Предмет закупки", 55), ("Вид страхования", 24),
     ("Заказчик", 32), ("Стартовая цена", 17), ("Цена сделки", 17), ("Снижение цены", 11),
-    ("Участников", 11), ("Валюта", 9), ("Сорвана", 9), ("Статус сделки", 28), ("Ссылка на лот", 12),
+    ("Участников", 11), ("Валюта", 9), ("Сорвана", 9), ("Сверхкрупная", 12), ("Статус сделки", 28),
+    ("Ссылка на лот", 12),
 ]
 COL = {name: get_column_letter(i + 1) for i, (name, _) in enumerate(COLUMNS)}
 
@@ -94,7 +97,9 @@ def write_data_sheet(ws, rows, display):
             "Заказчик": d["заказчик"], "Стартовая цена": d["стартовая цена"], "Цена сделки": d["цена сделки"],
             "Снижение цены": '=IF({n}{r}>0,({n}{r}-{o}{r})/{n}{r},"")'.format(n=n, o=o, r=r),
             "Участников": d["участников"], "Валюта": d["валюта"],
-            "Сорвана": "да" if d["сорвана"] else "нет", "Статус сделки": d["статус"],
+            "Сорвана": "да" if d["сорвана"] else "нет",
+            "Сверхкрупная": "да" if (d["цена сделки"] or 0) >= MEGA_DEAL_UZS else "нет",
+            "Статус сделки": d["статус"],
             "Ссылка на лот": "открыть" if d["ссылка"] else "",
         }
         fmts = {"Дата сделки": "DD.MM.YYYY", "Стартовая цена": MONEY, "Цена сделки": MONEY,
@@ -127,10 +132,49 @@ def amount(last, period_ref, extra=""):
         rng("Валюта", last), extra)
 
 
+def write_company_table(ws, hr, title, last, mega_filter, market_rows):
+    """Таблица по нашим компаниям. market_rows = (строка числа тендеров, строка суммы)."""
+    count_row, sum_row = market_rows
+    ws.cell(row=hr - 1, column=1, value=title).font = Font(name=FONT, bold=True, size=12)
+    headers = ["Компания",
+               "До авг.: побед", "До авг.: доля по числу", "До авг.: сумма, сум", "До авг.: доля по сумме",
+               "До авг.: побед в мес.",
+               "С авг.: побед", "С авг.: доля по числу", "С авг.: сумма, сум", "С авг.: доля по сумме",
+               "С авг.: побед в мес.",
+               "Изменение доли по сумме", "Выиграли бы с авг. при прежней доле, сум", "Недополучено с авг., сум"]
+    for c, h in enumerate(headers, start=1):
+        ws.cell(row=hr, column=c, value=h)
+    style_header(ws, hr, len(headers))
+    ws.row_dimensions[hr].height = 58
+    labels = [label for label, _, _ in OUR_COMPANIES]
+    for r, label in enumerate(labels + ["Итого три компании"], start=hr + 1):
+        who = '"<>{}"'.format(NOT_OURS) if label not in labels else "$A{}".format(r)
+        crit = ',{},{}{}'.format(rng("Наша компания", last), who, mega_filter)
+        values = [
+            label,
+            "=" + wins(last, "$B$4", crit), "=IF($B${0}>0,B{1}/$B${0},0)".format(count_row, r),
+            "=" + amount(last, "$B$4", crit), "=IF($B${0}>0,D{1}/$B${0},0)".format(sum_row, r),
+            "=IF($B$5>0,B{0}/$B$5,0)".format(r),
+            "=" + wins(last, "$C$4", crit), "=IF($C${0}>0,G{1}/$C${0},0)".format(count_row, r),
+            "=" + amount(last, "$C$4", crit), "=IF($C${0}>0,I{1}/$C${0},0)".format(sum_row, r),
+            "=IF($C$5>0,G{0}/$C$5,0)".format(r),
+            "=J{0}-E{0}".format(r), "=E{0}*$C${1}".format(r, sum_row), "=M{0}-I{0}".format(r),
+        ]
+        fmts = [None, "0", PCT, MONEY, PCT, "0.0", "0", PCT, MONEY, PCT, "0.0",
+                '+0.0%;-0.0%;0.0%', MONEY, MONEY]
+        for c, (v, f) in enumerate(zip(values, fmts), start=1):
+            cell = ws.cell(row=r, column=c, value=v)
+            body_cell(cell, f)
+            cell.fill = OUR_FILL
+            if label not in labels:
+                cell.font = Font(name=FONT, bold=True, size=10)
+    return hr + len(labels) + 1
+
+
 def write_summary(ws, last, months_before, months_after):
     ws.title = "Сравнение"
-    ws.column_dimensions["A"].width = 34
-    for c in range(2, 13):
+    ws.column_dimensions["A"].width = 40
+    for c in range(2, 15):
         ws.column_dimensions[get_column_letter(c)].width = 15
     ws["A1"] = "Тендеры по страхованию на etender.uzex.uz: наши компании до и после августа 2026"
     ws["A1"].font = Font(name=FONT, bold=True, size=14)
@@ -139,15 +183,17 @@ def write_summary(ws, last, months_before, months_after):
         BEFORE_START.strftime("%d.%m.%Y"), datetime.now().strftime("%d.%m.%Y"))
     ws["A2"].font = Font(name=FONT, italic=True, size=10, color="595959")
 
-    # Рынок целиком
     for c, h in enumerate(["Рынок страхования", BEFORE, AFTER], start=1):
         ws.cell(row=4, column=c, value=h)
     style_header(ws, 4, 3)
+    no_mega = ',{},"нет"'.format(rng("Сверхкрупная", last))
     market = [
         ("Месяцев в периоде", months_before, months_after, "0.0"),
         ("Тендеров состоялось", "=" + wins(last, "B$4"), "=" + wins(last, "C$4"), "0"),
         ("Сумма тендеров, сум", "=" + amount(last, "B$4"), "=" + amount(last, "C$4"), MONEY),
         ("Тендеров в месяц", "=IF(B5>0,B6/B5,0)", "=IF(C5>0,C6/C5,0)", "0.0"),
+        ("Тендеров без сверхкрупных", "=" + wins(last, "B$4", no_mega), "=" + wins(last, "C$4", no_mega), "0"),
+        ("Сумма без сверхкрупных, сум", "=" + amount(last, "B$4", no_mega), "=" + amount(last, "C$4", no_mega), MONEY),
     ]
     for i, (label, b, c, fmt) in enumerate(market, start=5):
         body_cell(ws.cell(row=i, column=1, value=label))
@@ -156,55 +202,34 @@ def write_summary(ws, last, months_before, months_after):
             if i == 5:
                 ws.cell(row=i, column=col).font = INPUT_FONT
     ws.cell(row=5, column=4, value="← можно поправить").font = Font(name=FONT, size=9, italic=True, color="595959")
+    ws.cell(row=10, column=4, value="сверхкрупная = сделка от {:,.0f} млрд сум".format(MEGA_DEAL_UZS / 1e9)).font = \
+        Font(name=FONT, size=9, italic=True, color="595959")
 
-    # Наши компании
-    hr = 11
-    ws.cell(row=hr - 1, column=1, value="Наши компании").font = Font(name=FONT, bold=True, size=12)
-    headers = ["Компания",
-               "До авг.: побед", "До авг.: сумма, сум", "До авг.: доля по сумме", "До авг.: побед в мес.",
-               "С авг.: побед", "С авг.: сумма, сум", "С авг.: доля по сумме", "С авг.: побед в мес.",
-               "Изменение доли", "Выиграли бы с авг. при прежней доле, сум", "Недополучено с авг., сум"]
-    for c, h in enumerate(headers, start=1):
-        ws.cell(row=hr, column=c, value=h)
-    style_header(ws, hr, len(headers))
-    ws.row_dimensions[hr].height = 58
-    labels = [label for label, _, _ in OUR_COMPANIES]
-    for r, label in enumerate(labels + ["Итого три компании"], start=hr + 1):
-        crit = ',{},{}'.format(rng("Наша компания", last),
-                               '"<>{}"'.format(NOT_OURS) if label not in labels else "$A{}".format(r))
-        values = [
-            label,
-            "=" + wins(last, "$B$4", crit), "=" + amount(last, "$B$4", crit),
-            "=IF($B$7>0,C{0}/$B$7,0)".format(r), "=IF($B$5>0,B{0}/$B$5,0)".format(r),
-            "=" + wins(last, "$C$4", crit), "=" + amount(last, "$C$4", crit),
-            "=IF($C$7>0,G{0}/$C$7,0)".format(r), "=IF($C$5>0,F{0}/$C$5,0)".format(r),
-            "=H{0}-D{0}".format(r), "=D{0}*$C$7".format(r), "=K{0}-G{0}".format(r),
-        ]
-        fmts = [None, "0", MONEY, PCT, "0.0", "0", MONEY, PCT, "0.0", '+0.0%;-0.0%;0.0%', MONEY, MONEY]
-        for c, (v, f) in enumerate(zip(values, fmts), start=1):
-            cell = ws.cell(row=r, column=c, value=v)
-            body_cell(cell, f)
-            cell.fill = OUR_FILL
-            if label not in labels:
-                cell.font = Font(name=FONT, bold=True, size=10)
+    end = write_company_table(ws, 14, "Наши компании — все сделки", last, "", (6, 7))
+    end = write_company_table(ws, end + 3,
+                              "Наши компании — без сверхкрупных разовых сделок (честнее для сравнения долей)",
+                              last, no_mega, (9, 10))
 
-    nr = hr + len(labels) + 3
+    nr = end + 2
     ws.cell(row=nr, column=1, value="Что ушло другим с августа").font = Font(name=FONT, bold=True, size=12)
     others = ',{},"{}"'.format(rng("Наша компания", last), NOT_OURS)
     lost = [
         ("Тендеров с августа выиграли другие страховщики", "=" + wins(last, "$C$4", others), "0"),
         ("На сумму, сум", "=" + amount(last, "$C$4", others), MONEY),
-        ("Доля рынка с августа у других", "=IF($C$7>0,B{}/$C$7,0)".format(nr + 2), PCT),
+        ("Доля рынка с августа у других (по сумме)", "=IF($C$7>0,B{}/$C$7,0)".format(nr + 2), PCT),
     ]
     for i, (label, formula, fmt) in enumerate(lost, start=nr + 1):
         body_cell(ws.cell(row=i, column=1, value=label), wrap=True)
         cell = ws.cell(row=i, column=2, value=formula)
         body_cell(cell, fmt)
         cell.font = Font(name=FONT, bold=True, size=10)
-    note = ws.cell(row=nr + 5, column=1, value=(
-        "«Выиграли бы при прежней доле» — упрощённая оценка: доля компании до августа × сумма рынка с августа. "
-        "Список всех сделок — лист «Все сделки» (наши выделены жёлтым), рейтинг — «Рейтинг страховщиков»."))
-    note.font = Font(name=FONT, italic=True, size=9, color="595959")
+    notes = [
+        "«Выиграли бы при прежней доле» — упрощённая оценка: доля компании до августа × сумма рынка с августа.",
+        "Площадка показывает только победителя: тендеры, где компания участвовала и проиграла, не видны.",
+        "Список всех сделок — лист «Все сделки» (наши выделены жёлтым), места — «Рейтинг страховщиков».",
+    ]
+    for i, text in enumerate(notes, start=nr + 5):
+        ws.cell(row=i, column=1, value=text).font = Font(name=FONT, italic=True, size=9, color="595959")
 
 
 def write_ranking(ws, last, insurers):
@@ -263,7 +288,7 @@ def main():
     insurers = sorted(display.items(), key=lambda kv: totals.get(kv[0], 0), reverse=True)
 
     first_date, now = rows[0][0], datetime.now()
-    months_before = round((SPLIT - max(first_date, BEFORE_START)).days / 30.44, 1)
+    months_before = round((SPLIT - BEFORE_START).days / 30.44, 1)
     months_after = round((now - SPLIT).days / 30.44, 1)
 
     wb = Workbook()

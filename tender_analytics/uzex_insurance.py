@@ -58,7 +58,9 @@ NAME_NOISE_RE = re.compile(
     r"[\w-]*\s*insurance"
     r"|(eksport-import\s+)?sug[ʻ‘’'`ʼ]?urta\s+kompaniya\w*|суғурта\s+компания\w*"
     r"|xalq\s+sug[ʻ‘’'`ʼ]?urta"
-    r"|тиббий\s+суғурт\w*\s+механизм\w*|tibbiy\s+sug\S*\s+mexanizm\w*",
+    r"|тиббий\s+суғурт\w*\s+механизм\w*|tibbiy\s+sug\S*\s+mexanizm\w*"
+    r"|социальн\w*\s+страх\w*|ijtimoiy\s+sug\S*"  # строка сметы подряда
+    r"|\(?\s*(yuk|груз\w*)\s+sug\S*\s+bilan\)?|[cс]о\s+страхов\w*\s+груз\w*",  # перевозка «со страховкой»
     re.IGNORECASE,
 )
 VALUATION_RE = re.compile(r"baholash|баҳолаш|бахолаш|оценк", re.IGNORECASE)
