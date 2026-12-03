@@ -23,9 +23,11 @@ OUT_FILE = u.OUT_DIR / "Тендеры_страхование_2026_до_и_с_с
 LIST_SHEET = "Все тендеры 2026"
 COLUMNS = [("№", 5), ("Дата", 12), ("Месяц", 11), ("Период", 13), ("Победитель", 34),
            ("ИНН победителя", 13), ("Наша компания", 15), ("Заказчик", 32), ("Что страховали", 55), ("Сумма", 17),
-           ("Валюта", 8), ("Состоялся", 11), ("Ссылка", 10)]
+           ("Валюта", 8), ("Состоялся", 11), ("№ лота", 10), ("Ссылка", 10)]
 COL = {name: get_column_letter(i + 1) for i, (name, _) in enumerate(COLUMNS)}
 GREY = Font(name=FONT, italic=True, size=10, color="595959")
+# Разовая сверхкрупная сделка: Apex — Uzbekistan Airways, 269 млрд сум (лот 483450).
+AIRWAYS_LOT = 483450
 
 
 def load():
@@ -37,6 +39,11 @@ def load():
             d = u.normalize_deal(r)
             rows.append((dt, d, our_company(str(d["ИНН победителя"]), d["победитель"])))
     return sorted(rows, key=lambda x: x[0])
+
+
+def lot_id(d):
+    tail = d["ссылка"].rsplit("/", 1)[-1]
+    return int(tail) if tail.isdigit() else None
 
 
 def rng(col, last):
@@ -55,9 +62,9 @@ def write_list(ws, rows, only_ours=False):
         r += 1
         values = [r - 1, dt.date(), MONTHS[dt.month - 1], BEFORE if dt < SPLIT else AFTER,
                   clean_name(d["победитель"]), str(d["ИНН победителя"]), ours, d["заказчик"], d["предмет"], d["цена сделки"],
-                  d["валюта"], "нет (отказ)" if d["сорвана"] else "да", "открыть"]
+                  d["валюта"], "нет (отказ)" if d["сорвана"] else "да", lot_id(d), "открыть"]
         fill = OUR_FILL if ours != NOT_OURS else (REJECT_FILL if d["сорвана"] else None)
-        fmts = [None, "DD.MM.YYYY", None, None, None, None, None, None, None, MONEY, None, None, None]
+        fmts = [None, "DD.MM.YYYY", None, None, None, None, None, None, None, MONEY, None, None, "0", None]
         for c, (v, f) in enumerate(zip(values, fmts), start=1):
             cell = ws.cell(row=r, column=c, value=v)
             body_cell(cell, f, wrap=c in (5, 8, 9))
@@ -98,8 +105,8 @@ def write_months(ws, last, held):
     return r
 
 
-def write_companies(ws, top, last, held):
-    ws.cell(row=top - 1, column=1, value="По компаниям").font = Font(name=FONT, bold=True, size=12)
+def write_companies(ws, top, last, held, title="По компаниям"):
+    ws.cell(row=top - 1, column=1, value=title).font = Font(name=FONT, bold=True, size=12)
     headers = ["Компания", "{}: побед".format(BEFORE), "{}: сумма, сум".format(BEFORE),
                "{}: побед".format(AFTER), "{}: сумма, сум".format(AFTER)]
     for c, h in enumerate(headers, start=1):
@@ -142,11 +149,15 @@ def write_summary(ws, last, rows):
     held = ',{},"да"'.format(rng("Состоялся", last))
     end = write_months(ws, last, held)
     end = write_companies(ws, end + 4, last, held)
+    no_airways = '{},{},"<>{}"'.format(held, rng("№ лота", last), AIRWAYS_LOT)
+    end = write_companies(ws, end + 4, last, no_airways,
+                          "По компаниям — без сделки Uzbekistan Airways (269 млрд сум)")
     foreign = sum(1 for _, d, _ in rows if not d["сорвана"] and d["валюта"] not in u.UZS_NAMES)
     notes = [
         "Считаются состоявшиеся тендеры; сорванные (кто-то отказался) — в списке, выделены оранжевым.",
         "Суммы — в сумах; тендеров в валюте за год: {} (в числе побед учтены, в суммах — нет).".format(foreign),
-        "В июне Apex выиграл Uzbekistan Airways на 269 млрд сум — это большая часть суммы до сентября.",
+        "Вторая таблица — то же самое без одной сделки: Apex — Uzbekistan Airways, 269 млрд сум, "
+        "лот {} (05.06.2026). Она одна даёт ~70% суммы до сентября.".format(AIRWAYS_LOT),
         "Наши победы — лист «Наши победы», все тендеры с победителями — лист «{}».".format(LIST_SHEET),
     ]
     for i, text in enumerate(notes, start=end + 2):
