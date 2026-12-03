@@ -61,6 +61,7 @@ NAME_NOISE_RE = re.compile(
     r"|тиббий\s+суғурт\w*\s+механизм\w*|tibbiy\s+sug\S*\s+mexanizm\w*",
     re.IGNORECASE,
 )
+VALUATION_RE = re.compile(r"baholash|баҳолаш|бахолаш|оценк", re.IGNORECASE)
 # Сделки с такими статусами сорвались — в денежные итоги их не включаем.
 REJECTED_RE = re.compile(r"рад етилган|рад этилган|отклон", re.IGNORECASE)
 
@@ -72,7 +73,7 @@ INSURANCE_TYPES = [
     ("Опасные производственные объекты", r"[xх]avfli|хавфли|опасн|сув омбор|suv ombor"),
     ("Таможня (склады, платежи)", r"bojxona|божхона|тамож"),
     ("Медицинское (ДМС)", r"tibbiy|тиббий|медицин"),
-    ("Автотранспорт (КАСКО/ОСАГО)", r"kasko|каско|осаго|avtotransport|автотранспорт|техник|texnik"),
+    ("Автотранспорт (КАСКО/ОСАГО)", r"kasko|каско|осаго|avtotransp|автотрансп|техник|texnik"),
     ("Грузы", r"yuk|юк|груз"),
     ("Ответственность (прочая)", r"javobgarlig|жавобгарлиг|ответствен"),
     ("Имущество", r"mol-mulk|мол-мулк|имуществ|bino|бино|здани|кўчмас|ko.?chmas"),
@@ -196,6 +197,15 @@ def is_insurance(row):
     if is_insurer(customer) and provider and not is_insurer(provider):
         return False
     return True
+
+
+def is_insurance_deal(row):
+    """Сделка по страхованию. API обрезает длинные названия, поэтому
+    сделка, выигранная страховщиком, тоже считается (кроме услуг оценки)."""
+    if is_insurance(row):
+        return True
+    subject = row.get("category_name") or row.get("name") or ""
+    return is_insurer(row.get("provider_name")) and not VALUATION_RE.search(subject)
 
 
 DEAL_DATE_KEYS = ("deal_date", "contract_date", "deal_time", "end_date", "start_date")
@@ -443,7 +453,7 @@ def main():
     raw_deals = unique_by(raw_deals, "deal_id")
 
     deals = [normalize_deal(r) for r in raw_deals
-             if is_insurance(r) and (row_date(r, DEAL_DATE_KEYS) or start_date) >= start_date]
+             if is_insurance_deal(r) and (row_date(r, DEAL_DATE_KEYS) or start_date) >= start_date]
     lots = [normalize_lot(r) for r in raw_lots if is_insurance(r)]
 
     write_csv(OUT_DIR / "insurance_deals.csv", deals)
