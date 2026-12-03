@@ -9,6 +9,7 @@
 и сохраняет CSV-таблицы и HTML-отчёт в папку output/.
 
 Запуск:  python3 uzex_insurance.py            (с 1 августа 2026 по сегодня)
+         python3 uzex_insurance.py --offline  (пересчёт по уже скачанным данным)
          python3 uzex_insurance.py 2026-09-01 (с другой даты)
 Только стандартная библиотека Python 3.9+.
 """
@@ -50,7 +51,41 @@ INSURANCE_RE = re.compile(
 # Поля с названием компаний/мест не проверяем: иначе попадут закупки,
 # где страховая компания сама что-то покупает.
 NON_SUBJECT_KEYS = ("customer", "seller", "provider", "buyer", "winner",
-                    "region", "district", "status", "currency", "type", "valuation")
+                    "region", "district", "status", "currency", "type", "valuation", "file")
+# Названия страховщиков и обороты, где «страхование» не предмет закупки
+# (например, «оборудование для механизмов госмедстрахования»).
+NAME_NOISE_RE = re.compile(
+    r"[\w-]*\s*insurance"
+    r"|(eksport-import\s+)?sug[ʻ‘’'`ʼ]?urta\s+kompaniya\w*|суғурта\s+компания\w*"
+    r"|xalq\s+sug[ʻ‘’'`ʼ]?urta"
+    r"|тиббий\s+суғурт\w*\s+механизм\w*|tibbiy\s+sug\S*\s+mexanizm\w*",
+    re.IGNORECASE,
+)
+# Сделки с такими статусами сорвались — в денежные итоги их не включаем.
+REJECTED_RE = re.compile(r"рад етилган|рад этилган|отклон", re.IGNORECASE)
+
+# Вид страхования: первое совпадение сверху вниз.
+INSURANCE_TYPES = [
+    ("Перестрахование", r"қайта суғурт|qayta sug|перестрах"),
+    ("Кредиты (невозврат)", r"кредит|kredit|qarz|қарз|факторинг|faktoring|финансов\w* потер|moliyaviy"),
+    ("Ответственность руководства (D&O)", r"kengash|кенгаш|набсовет|наблюдательн|d&o|ijroiya|ижроия"),
+    ("Опасные производственные объекты", r"[xх]avfli|хавфли|опасн|сув омбор|suv ombor"),
+    ("Таможня (склады, платежи)", r"bojxona|божхона|тамож"),
+    ("Медицинское (ДМС)", r"tibbiy|тиббий|медицин"),
+    ("Автотранспорт (КАСКО/ОСАГО)", r"kasko|каско|осаго|avtotransport|автотранспорт|техник|texnik"),
+    ("Грузы", r"yuk|юк|груз"),
+    ("Ответственность (прочая)", r"javobgarlig|жавобгарлиг|ответствен"),
+    ("Имущество", r"mol-mulk|мол-мулк|имуществ|bino|бино|здани|кўчмас|ko.?chmas"),
+    ("Банковские риски", r"bank faoliyat|банк фаолият"),
+]
+INSURANCE_TYPES = [(name, re.compile(pattern, re.IGNORECASE)) for name, pattern in INSURANCE_TYPES]
+
+
+def insurance_type(subject):
+    for name, pattern in INSURANCE_TYPES:
+        if pattern.search(subject):
+            return name
+    return "Прочее"
 
 
 # ---------- сеть ----------
@@ -147,8 +182,20 @@ def subject_text(row):
     return " | ".join(parts)
 
 
+def is_insurer(name):
+    return bool(name and INSURANCE_RE.search(name))
+
+
 def is_insurance(row):
-    return bool(INSURANCE_RE.search(subject_text(row)))
+    if not INSURANCE_RE.search(NAME_NOISE_RE.sub(" ", subject_text(row))):
+        return False
+    # Страховщик-заказчик купил что-то у нестраховщика (серверы, аудит, подарки):
+    # слово «страхование» есть только в названии компании, это не страховая закупка.
+    customer = row.get("customer_name") or row.get("seller_name")
+    provider = row.get("provider_name")
+    if is_insurer(customer) and provider and not is_insurer(provider):
+        return False
+    return True
 
 
 DEAL_DATE_KEYS = ("deal_date", "contract_date", "deal_time", "end_date", "start_date")
@@ -160,16 +207,23 @@ def normalize_deal(row):
     final = to_number(pick(row, ("deal_cost", "contract_cost"), ("deal", "cost")))
     lot_id = pick(row, ("trade_id", "lot_id", "id"))
     dt = row_date(row, DEAL_DATE_KEYS)
+    # В DealsList предмет закупки лежит в category_name.
+    subject = (pick(row, ("name", "trade_name", "lot_name", "category_name"), ("name",)) or "").strip()
+    status = row.get("deal_status_name") or ""
     return {
         "дата": dt.strftime("%Y-%m-%d") if dt else "",
         "месяц": dt.strftime("%Y-%m") if dt else "",
         "лот": pick(row, ("display_no", "lot_display_no"), ("display",)) or lot_id or "",
-        "предмет": pick(row, ("name", "trade_name", "lot_name", "product_name"), ("name",)) or "",
-        "категория": pick(row, ("category_name",), ("category",)) or "",
-        "заказчик": pick(row, ("customer_name", "seller_name"), ("customer", "name")) or "",
-        "ИНН заказчика": pick(row, ("customer_tin", "seller_tin"), ("customer", "tin")) or "",
-        "победитель": pick(row, ("provider_name", "winner_name"), ("provider", "name")) or "",
-        "ИНН победителя": pick(row, ("provider_tin", "winner_tin"), ("provider", "tin")) or "",
+        "предмет": subject,
+        "вид страхования": insurance_type(subject),
+        "статус": status,
+        "сорвана": "да" if REJECTED_RE.search(status) else "",
+        "заказчик": (pick(row, ("customer_name", "seller_name"), ("customer", "name")) or "").strip(),
+        "ИНН заказчика": pick(row, ("customer_inn", "customer_tin", "seller_tin")) or "",
+        "тип заказчика": row.get("customer_type_name") or "",
+        "победитель": (pick(row, ("provider_name", "winner_name"), ("provider", "name")) or "").strip(),
+        "ИНН победителя": pick(row, ("provider_inn", "provider_tin", "winner_tin")) or "",
+        "валюта": row.get("currency_name") or row.get("currency_codeabc") or "",
         "стартовая цена": start,
         "цена сделки": final,
         "снижение %": round((start - final) / start * 100, 2) if start and final else None,
@@ -246,34 +300,50 @@ def fmt_money(value):
     return "{:,.0f}".format(value).replace(",", " ") if value else "—"
 
 
+UZS_NAMES = ("Сум", "UZS", "")
+
+
+def counted(deals):
+    """Сделки для денежных итогов: состоявшиеся и в сумах."""
+    return [d for d in deals if not d["сорвана"] and d["валюта"] in UZS_NAMES]
+
+
 def group_stats(deals, key):
     groups = defaultdict(list)
     for d in deals:
         groups[d[key] or "(не указано)"].append(d)
-    total_value = sum(d["цена сделки"] or 0 for d in deals) or 1
+    total_value = sum(d["цена сделки"] or 0 for d in counted(deals)) or 1
     result = []
     for name, items in groups.items():
-        value = sum(d["цена сделки"] or 0 for d in items)
+        ok = counted(items)
+        value = sum(d["цена сделки"] or 0 for d in ok)
         parts = [d["участников"] for d in items if d["участников"]]
+        drops = [d["снижение %"] for d in ok if d["снижение %"] is not None]
         result.append({
             key: name,
             "сделок": len(items),
+            "из них сорвано": len([d for d in items if d["сорвана"]]),
             "сумма сделок": value,
             "доля по сумме %": round(value / total_value * 100, 1),
+            "ср. снижение %": round(statistics.mean(drops), 1) if drops else None,
             "ср. участников": round(statistics.mean(parts), 1) if parts else None,
         })
-    return sorted(result, key=lambda r: r["сумма сделок"], reverse=True)
+    return sorted(result, key=lambda r: (r["сумма сделок"], r["сделок"]), reverse=True)
 
 
 def summary(deals):
+    ok = counted(deals)
+    foreign = [d for d in deals if d["валюта"] not in UZS_NAMES]
     parts = [d["участников"] for d in deals if d["участников"]]
-    drops = [d["снижение %"] for d in deals if d["снижение %"] is not None]
-    start = sum(d["стартовая цена"] or 0 for d in deals)
-    final = sum(d["цена сделки"] or 0 for d in deals)
+    drops = [d["снижение %"] for d in ok if d["снижение %"] is not None]
+    start = sum(d["стартовая цена"] or 0 for d in ok)
+    final = sum(d["цена сделки"] or 0 for d in ok)
     return [
-        ("Сделок по страхованию", len(deals)),
+        ("Сделок по страхованию (всего)", len(deals)),
+        ("  из них сорвано (отказ заказчика/поставщика)", len([d for d in deals if d["сорвана"]])),
+        ("  в иностранной валюте (не входят в суммы)", len(foreign)),
         ("Сумма стартовых цен, сум", fmt_money(start)),
-        ("Сумма заключённых сделок, сум", fmt_money(final)),
+        ("Сумма сделок, сум", fmt_money(final)),
         ("Экономия заказчиков, сум", fmt_money(start - final)),
         ("Среднее снижение цены, %", round(statistics.mean(drops), 1) if drops else "—"),
         ("Медиана снижения цены, %", round(statistics.median(drops), 1) if drops else "—"),
@@ -326,8 +396,10 @@ th{background:#f3f4f6}tr:nth-child(even) td{background:#fafafa}.note{color:#666;
         '<p class="note">Период: {} — {}. Источник: открытый API площадки. Сформировано {}.</p>'.format(
             start_date.strftime("%d.%m.%Y"), datetime.now().strftime("%d.%m.%Y"),
             datetime.now().strftime("%d.%m.%Y %H:%M")),
-        "<h2>Итоги по завершённым сделкам</h2>",
+        "<h2>Итоги по сделкам</h2>",
+        '<p class="note">Денежные показатели — только по состоявшимся сделкам в сумах.</p>',
         html_table([{"показатель": k, "значение": v} for k, v in summary(deals)]),
+        "<h2>По видам страхования</h2>", html_table(group_stats(deals, "вид страхования")),
         "<h2>По месяцам</h2>", html_table(sorted(group_stats(deals, "месяц"), key=lambda r: r["месяц"])),
         "<h2>Победители (страховые компании)</h2>", html_table(group_stats(deals, "победитель")),
         "<h2>Заказчики</h2>", html_table(group_stats(deals, "заказчик")[:30]),
@@ -340,14 +412,35 @@ th{background:#f3f4f6}tr:nth-child(even) td{background:#fafafa}.note{color:#666;
                     .format(css, "".join(sections)), encoding="utf-8")
 
 
-def main():
-    start_date = datetime.strptime(sys.argv[1], "%Y-%m-%d") if len(sys.argv) > 1 else START_DATE
-    OUT_DIR.mkdir(exist_ok=True)
-
+def load_or_fetch(offline, start_date):
+    deals_path = OUT_DIR / "raw_deals.json"
+    lots_path = OUT_DIR / "raw_open_lots.json"
+    if offline:
+        print("Режим --offline: беру ранее скачанные данные из", OUT_DIR)
+        return (json.loads(deals_path.read_text(encoding="utf-8")),
+                json.loads(lots_path.read_text(encoding="utf-8")))
     raw_deals = fetch_deals(start_date)
     raw_lots = fetch_open_lots()
-    (OUT_DIR / "raw_deals.json").write_text(json.dumps(raw_deals, ensure_ascii=False), encoding="utf-8")
-    (OUT_DIR / "raw_open_lots.json").write_text(json.dumps(raw_lots, ensure_ascii=False), encoding="utf-8")
+    deals_path.write_text(json.dumps(raw_deals, ensure_ascii=False), encoding="utf-8")
+    lots_path.write_text(json.dumps(raw_lots, ensure_ascii=False), encoding="utf-8")
+    return raw_deals, raw_lots
+
+
+def unique_by(rows, key):
+    seen = {}
+    for r in rows:
+        seen.setdefault(r.get(key) or id(r), r)
+    return list(seen.values())
+
+
+def main():
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    offline = "--offline" in sys.argv
+    start_date = datetime.strptime(args[0], "%Y-%m-%d") if args else START_DATE
+    OUT_DIR.mkdir(exist_ok=True)
+
+    raw_deals, raw_lots = load_or_fetch(offline, start_date)
+    raw_deals = unique_by(raw_deals, "deal_id")
 
     deals = [normalize_deal(r) for r in raw_deals
              if is_insurance(r) and (row_date(r, DEAL_DATE_KEYS) or start_date) >= start_date]
@@ -355,6 +448,7 @@ def main():
 
     write_csv(OUT_DIR / "insurance_deals.csv", deals)
     write_csv(OUT_DIR / "insurance_open_lots.csv", lots)
+    write_csv(OUT_DIR / "by_type.csv", group_stats(deals, "вид страхования"))
     write_csv(OUT_DIR / "by_winner.csv", group_stats(deals, "победитель"))
     write_csv(OUT_DIR / "by_customer.csv", group_stats(deals, "заказчик"))
     write_csv(OUT_DIR / "by_month.csv", sorted(group_stats(deals, "месяц"), key=lambda r: r["месяц"]))
